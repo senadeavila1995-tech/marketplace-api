@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 namespace Marketplace.API.Models;
 
 public class OrderItem
@@ -13,4 +12,6 @@ public class OrderItem
 
     public int Quantity { get; set; }
     public decimal Price { get; set; }
+
+    public string Status { get; set; } = "PENDING";
 }

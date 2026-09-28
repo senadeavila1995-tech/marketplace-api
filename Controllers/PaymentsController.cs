@@ -36,7 +36,11 @@ public class PaymentsController : ControllerBase
                 p.StoreId,
                 p.ReleaseDate,
                 p.AdminConfirmed,
-                p.EscrowStatus
+                p.EscrowStatus,
+                OrderStatus = _context.Orders
+                    .Where(o => o.Id == p.OrderId)
+                    .Select(o => o.Status)
+                    .FirstOrDefault()
             })
             .OrderByDescending(p => p.Id)
             .ToListAsync();

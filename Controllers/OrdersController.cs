@@ -187,8 +187,124 @@ public class OrdersController : ControllerBase
     }
 
     // =========================
+    // CUSTOMER ORDERS
+    // =========================
+    [Authorize(Roles = "CUSTOMER")]
+    [HttpGet("my-orders")]
+    public async Task<IActionResult> GetMyOrders()
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (userIdClaim == null || !int.TryParse(userIdClaim, out var userId))
+            return Unauthorized("Token inválido");
+
+        var orders = await _context.Orders
+            .Include(o => o.Items)
+                .ThenInclude(oi => oi.Product)
+            .Where(o => o.UserId == userId && o.Status != "DELIVERED")
+            .OrderByDescending(o => o.CreatedAt)
+            .ToListAsync();
+
+        var result = orders.Select(o =>
+        {
+            var totalItems = o.Items?.Count ?? 0;
+
+            var shippedItems = o.Items?
+                .Count(oi => oi.Status == "SHIPPED") ?? 0;
+
+            var displayedStatus =
+                totalItems > 0 && shippedItems == totalItems
+                    ? "SHIPPED"
+                    : shippedItems > 0
+                        ? "PARTIALLY_SHIPPED"
+                        : o.Status;
+
+            return new
+            {
+                o.Id,
+                Status = displayedStatus,
+                o.CreatedAt,
+                o.Total,
+
+                TotalItems = totalItems,
+                ShippedItems = shippedItems,
+
+                PaymentMethod = _context.Payments
+                    .Where(p => p.OrderId == o.Id)
+                    .Select(p => p.Method)
+                    .FirstOrDefault(),
+
+                Items = o.Items.Select(oi => new
+                {
+                    ProductId = oi.ProductId,
+                    ProductName = oi.Product.Name,
+                    oi.Quantity,
+                    oi.Price,
+                    Subtotal = oi.Price * oi.Quantity
+                }).ToList()
+            };
+        }).ToList();
+
+        return Ok(result);
+    }
+
+    // =========================
     // SELLER ORDERS
     // =========================
+    [Authorize(Roles = "CUSTOMER")]
+    [HttpPost("{id}/received")]
+    public async Task<IActionResult> MarkAsReceived(int id)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (userIdClaim == null || !int.TryParse(userIdClaim, out var userId))
+            return Unauthorized("Token inválido");
+
+        var order = await _context.Orders
+            .Include(o => o.Items)
+            .FirstOrDefaultAsync(o =>
+                o.Id == id &&
+                o.UserId == userId
+            );
+
+        if (order == null)
+            return NotFound("Pedido no encontrado");
+
+        if (order.Status == "DELIVERED")
+            return BadRequest("El pedido ya fue marcado como recibido");
+
+        if (order.Status != "SHIPPED")
+        {
+            return BadRequest(
+                "El pedido solo puede marcarse como recibido cuando todos los productos han sido enviados"
+            );
+        }
+
+        if (order.Items == null || order.Items.Count == 0)
+            return BadRequest("El pedido no tiene productos");
+
+        var allItemsShipped = order.Items
+            .All(item => item.Status == "SHIPPED");
+
+        if (!allItemsShipped)
+        {
+            return BadRequest(
+                "Aún hay productos pendientes de envío"
+            );
+        }
+
+        order.Status = "DELIVERED";
+
+        await _context.SaveChangesAsync();
+
+        return Ok(new
+        {
+            message = "Pedido marcado como recibido correctamente",
+            order.Id,
+            order.Status
+        });
+    }
+
     [Authorize(Roles = "SELLER")]
     [HttpGet("seller")]
     public async Task<IActionResult> GetSellerOrders()
@@ -203,6 +319,7 @@ public class OrdersController : ControllerBase
                 .ThenInclude(oi => oi.Product)
                     .ThenInclude(p => p.Store)
             .Where(o =>
+                o.Status != "DELIVERED" &&
                 o.Items.Any(oi =>
                     oi.Product.Store != null &&
                     oi.Product.Store.UserId == userId
@@ -268,9 +385,17 @@ public class OrdersController : ControllerBase
             return NotFound("Pedido no encontrado");
 
         if (order.Status != "PENDING" && order.Status != "PAID")
-            return BadRequest(
-                "El pedido no está disponible para despacho"
-            );
+            return BadRequest("El pedido no está disponible para despacho");
+
+        if (order.Items == null || order.Items.Count == 0)
+            return BadRequest("El pedido no tiene productos");
+
+        var sellerItems = order.Items
+            .Where(item => item.Product.Store.UserId == userId)
+            .ToList();
+
+        if (sellerItems.Count == 0)
+            return Forbid();
 
         var sellerPayment = await _context.Payments
             .Where(p =>
@@ -295,25 +420,41 @@ public class OrdersController : ControllerBase
             );
         }
 
-        if (order.Items == null || order.Items.Count == 0)
-            return BadRequest("El pedido no tiene productos");
+        var pendingSellerItems = sellerItems
+            .Where(item => item.Status != "SHIPPED")
+            .ToList();
 
-        var sellerOwnsAllItems = order.Items.All(
-            item => item.Product.Store.UserId == userId
-        );
+        if (pendingSellerItems.Count == 0)
+        {
+            return BadRequest(
+                "Los productos de este vendedor ya fueron marcados como enviados"
+            );
+        }
 
-        if (!sellerOwnsAllItems)
-            return Forbid();
+        foreach (var item in pendingSellerItems)
+        {
+            item.Status = "SHIPPED";
+        }
 
-        order.Status = "SHIPPED";
+        var allItemsShipped = order.Items
+            .All(item => item.Status == "SHIPPED");
+
+        if (allItemsShipped)
+        {
+            order.Status = "SHIPPED";
+        }
 
         await _context.SaveChangesAsync();
 
         return Ok(new
         {
-            message = "Pedido marcado como enviado correctamente",
+            message = allItemsShipped
+                ? "Todos los productos del pedido han sido enviados"
+                : "Los productos de este vendedor han sido marcados como enviados",
             order.Id,
-            order.Status
+            order.Status,
+            sellerItemsShipped = pendingSellerItems.Count,
+            allItemsShipped
         });
     }
 }

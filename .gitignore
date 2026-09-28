@@ -8,3 +8,6 @@ appsettings.json
 appsettings.*.json
 !appsettings.example.json
 *.log
+
+# Local backup files
+*.bak
