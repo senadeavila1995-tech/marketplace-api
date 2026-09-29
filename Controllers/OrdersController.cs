@@ -319,7 +319,6 @@ public class OrdersController : ControllerBase
                 .ThenInclude(oi => oi.Product)
                     .ThenInclude(p => p.Store)
             .Where(o =>
-                o.Status != "DELIVERED" &&
                 o.Items.Any(oi =>
                     oi.Product.Store != null &&
                     oi.Product.Store.UserId == userId
@@ -331,7 +330,15 @@ public class OrdersController : ControllerBase
                 o.Id,
                 o.Status,
                 o.CreatedAt,
-                o.Total,
+
+                // Total correspondiente únicamente a este vendedor.
+                Total = o.Items
+                    .Where(oi =>
+                        oi.Product.Store != null &&
+                        oi.Product.Store.UserId == userId
+                    )
+                    .Sum(oi => oi.Price * oi.Quantity),
+
                 PaymentMethod = o.Items
                     .Where(oi =>
                         oi.Product.Store != null &&
@@ -343,6 +350,7 @@ public class OrdersController : ControllerBase
                         .FirstOrDefault()
                     )
                     .FirstOrDefault(),
+
                 Items = o.Items
                     .Where(oi =>
                         oi.Product.Store != null &&

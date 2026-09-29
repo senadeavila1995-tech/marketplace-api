@@ -21,6 +21,10 @@ public class AppDbContext : DbContext
     public DbSet<Payment> Payments => Set<Payment>();
 
     public DbSet<SellerPaymentAccount> SellerPaymentAccounts => Set<SellerPaymentAccount>();
+    public DbSet<Promotion> Promotions => Set<Promotion>();
+    public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
+    public DbSet<PromotionNotification> PromotionNotifications => Set<PromotionNotification>();
+
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -188,6 +192,97 @@ public class AppDbContext : DbContext
             entity.HasOne(p => p.Category)
                 .WithMany()
                 .HasForeignKey(p => p.CategoryId);
+        });
+
+        // =========================
+        // PROMOTIONS
+        // =========================
+        modelBuilder.Entity<PushSubscription>(entity =>
+        {
+            entity.ToTable("push_subscriptions");
+
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.Id)
+                .HasColumnName("id");
+
+            entity.Property(e => e.UserId)
+                .HasColumnName("user_id")
+                .IsRequired();
+
+            entity.Property(e => e.Endpoint)
+                .HasColumnName("endpoint");
+
+            entity.Property(e => e.P256dh)
+                .HasColumnName("p256dh");
+
+            entity.Property(e => e.Auth)
+                .HasColumnName("auth");
+
+            entity.Property(e => e.CreatedAt)
+                .HasColumnName("created_at");
+
+            entity.Property(e => e.LastSeenAt)
+                .HasColumnName("last_seen_at");
+
+            entity.Property(e => e.IsActive)
+                .HasColumnName("is_active");
+
+            entity.HasOne<User>()
+                .WithMany()
+                .HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PromotionNotification>(entity =>
+        {
+            entity.ToTable("promotion_notifications");
+
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.PromotionId)
+                .HasColumnName("promotion_id")
+                .IsRequired();
+
+            entity.Property(e => e.UserId)
+                .HasColumnName("user_id")
+                .IsRequired();
+
+            entity.Property(e => e.SentAt)
+                .HasColumnName("sent_at")
+                .IsRequired();
+
+            entity.HasIndex(e => new
+            {
+                e.PromotionId,
+                e.UserId
+            }).IsUnique();
+
+            entity.HasOne(e => e.Promotion)
+                .WithMany()
+                .HasForeignKey(e => e.PromotionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Promotion>(entity =>
+        {
+            entity.ToTable("promotions");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.Id).HasColumnName("id");
+            entity.Property(e => e.ProductId).HasColumnName("product_id");
+            entity.Property(e => e.Title).HasColumnName("title");
+            entity.Property(e => e.Description).HasColumnName("description");
+            entity.Property(e => e.StartsAt).HasColumnName("starts_at");
+            entity.Property(e => e.EndsAt).HasColumnName("ends_at");
+            entity.Property(e => e.IsActive).HasColumnName("is_active");
+            entity.Property(e => e.IsFeatured).HasColumnName("is_featured");
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at");
+
+            entity.HasOne(p => p.Product)
+                .WithMany()
+                .HasForeignKey(p => p.ProductId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // =========================

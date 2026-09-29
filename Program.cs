@@ -1,3 +1,4 @@
+using Marketplace.API.Services;
 using Marketplace.API.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -28,8 +29,10 @@ builder.Services.AddCors(options =>
             .WithOrigins(
                 "http://localhost:5173",
                 "http://localhost:5174",
+                "http://localhost:5175",
                 "http://127.0.0.1:5173",
-                "http://127.0.0.1:5174"
+                "http://127.0.0.1:5174",
+                "http://127.0.0.1:5175"
             )
             .AllowAnyHeader()
             .AllowAnyMethod()
@@ -110,6 +113,9 @@ builder.Services.AddSwaggerGen(c =>
         }
     });
 });
+
+builder.Services.AddScoped<WebPushService>();
+builder.Services.AddHostedService<Marketplace.API.Services.Background.PromotionNotificationWorker>();
 
 var app = builder.Build();
 
