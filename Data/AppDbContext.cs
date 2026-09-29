@@ -44,6 +44,35 @@ public class AppDbContext : DbContext
             entity.Property(e => e.PasswordHash).HasColumnName("password_hash");
             entity.Property(e => e.Role).HasColumnName("role");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at");
+
+            entity.Property(e => e.GoogleId)
+                .HasColumnName("google_id");
+
+            entity.Property(e => e.AuthProvider)
+                .HasColumnName("auth_provider")
+                .HasDefaultValue("LOCAL");
+
+            entity.Property(e => e.PromotionsAuthorized)
+                .HasColumnName("promotions_authorized")
+                .HasDefaultValue(false);
+
+            entity.Property(e => e.PromotionsAuthorizedAt)
+                .HasColumnName("promotions_authorized_at");
+
+            entity.Property(e => e.TermsAccepted)
+                .HasColumnName("terms_accepted")
+                .HasDefaultValue(false);
+
+            entity.Property(e => e.TermsAcceptedAt)
+                .HasColumnName("terms_accepted_at");
+
+            entity.HasIndex(e => e.Email)
+                .IsUnique();
+
+            entity.HasIndex(e => e.GoogleId)
+                .IsUnique();
+
+
         });
 
         // =========================

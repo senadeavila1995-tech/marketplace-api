@@ -1,3 +1,4 @@
+using Marketplace.API.Services.Email;
 using Marketplace.API.Services;
 using Marketplace.API.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -8,6 +9,8 @@ using System.Text;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddScoped<IEmailService, GmailEmailService>();
 
 // =====================
 // CONTROLLERS

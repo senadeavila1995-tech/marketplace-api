@@ -11,3 +11,7 @@ appsettings.*.json
 
 # Local backup files
 *.bak
+
+# Google Gmail OAuth
+Credentials/credentials.json
+Credentials/token/

@@ -3,6 +3,7 @@ using Marketplace.API.Data;
 using Marketplace.API.DTOs.Promotions;
 using Marketplace.API.Models;
 using Marketplace.API.Services;
+using Marketplace.API.Services.Email;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -15,13 +16,16 @@ public class PromotionsController : ControllerBase
 {
     private readonly AppDbContext _context;
     private readonly WebPushService _pushService;
+    private readonly IEmailService _emailService;
 
     public PromotionsController(
         AppDbContext context,
-        WebPushService pushService)
+        WebPushService pushService,
+        IEmailService emailService)
     {
         _context = context;
         _pushService = pushService;
+        _emailService = emailService;
     }
 
     // ========================
@@ -218,7 +222,7 @@ public class PromotionsController : ControllerBase
         {
             await NotifyPromotionToSubscribedUsersAsync(
                 promotion,
-                product.Name);
+                product);
         }
 
         return Ok(promotion);
@@ -272,7 +276,7 @@ public class PromotionsController : ControllerBase
         {
             await NotifyPromotionToSubscribedUsersAsync(
                 promotion,
-                product.Name);
+                product);
         }
 
         return Ok(promotion);
@@ -280,18 +284,17 @@ public class PromotionsController : ControllerBase
 
     private async Task NotifyPromotionToSubscribedUsersAsync(
         Promotion promotion,
-        string productName)
+        Product product)
     {
+        // ============================================================
+        // 1. NOTIFICACIONES PUSH
+        // ============================================================
+
         var userIds = await _context.PushSubscriptions
             .Where(s => s.IsActive)
             .Select(s => s.UserId)
             .Distinct()
             .ToListAsync();
-
-        if (userIds.Count == 0)
-        {
-            return;
-        }
 
         var alreadyNotifiedUserIds = await _context.PromotionNotifications
             .Where(n => n.PromotionId == promotion.Id)
@@ -306,51 +309,169 @@ public class PromotionsController : ControllerBase
         {
             try
             {
-                await _pushService.SendToUserAsync(
+                var sent = await _pushService.SendToUserAsync(
                     userId,
                     "🔥 Producto promocionado",
-                    $"{productName} está disponible como producto promocionado.",
+                    $"{product.Name} está disponible como producto promocionado.",
                     promotion.ProductId);
 
-                _context.PromotionNotifications.Add(
-                    new PromotionNotification
-                    {
-                        PromotionId = promotion.Id,
-                        UserId = userId,
-                        SentAt = DateTime.UtcNow
-                    });
+                if (sent)
+                {
+                    _context.PromotionNotifications.Add(
+                        new PromotionNotification
+                        {
+                            PromotionId = promotion.Id,
+                            UserId = userId,
+                            SentAt = DateTime.UtcNow
+                        });
 
-                await _context.SaveChangesAsync();
+                    await _context.SaveChangesAsync();
+                }
             }
             catch (Exception ex)
             {
                 Console.WriteLine(
-                    $"Error enviando promoción {promotion.Id} " +
-                    $"al usuario {userId}: {ex.Message}");
+                    $"Error enviando push de promoción " +
+                    $"{promotion.Id} al usuario {userId}: {ex.Message}");
             }
         }
-    }
 
-    // ========================
-    // DELETE
-    // ========================
-    [Authorize(Roles = "ADMIN")]
-    [HttpDelete("{id}")]
-    public async Task<IActionResult> Delete(int id)
-    {
-        var promotion = await _context.Promotions
-            .FirstOrDefaultAsync(p => p.Id == id);
+        // ============================================================
+        // 2. CORREOS PROMOCIONALES
+        // ============================================================
 
-        if (promotion == null)
-            return NotFound("Promoción no encontrada.");
+        var customers = await _context.Users
+            .AsNoTracking()
+            .Where(u =>
+                u.Role == "CUSTOMER" &&
+                u.PromotionsAuthorized &&
+                !string.IsNullOrWhiteSpace(u.Email))
+            .Select(u => new
+            {
+                u.Id,
+                u.Email,
+                u.Name
+            })
+            .ToListAsync();
 
-        _context.Promotions.Remove(promotion);
-
-        await _context.SaveChangesAsync();
-
-        return Ok(new
+        if (customers.Count == 0)
         {
-            message = "Promoción eliminada correctamente."
-        });
+            Console.WriteLine(
+                $"Promoción {promotion.Id}: no hay clientes " +
+                "autorizados para recibir correos.");
+            return;
+        }
+
+        // URL local para las pruebas actuales.
+        // En producción deberá apuntar al dominio real del frontend.
+        var productUrl =
+            $"http://127.0.0.1:5173/shop?productId={product.Id}";
+
+        var safeTitle =
+            System.Net.WebUtility.HtmlEncode(promotion.Title);
+
+        var safeDescription =
+            System.Net.WebUtility.HtmlEncode(
+                promotion.Description ?? "");
+
+        var safeProductName =
+            System.Net.WebUtility.HtmlEncode(product.Name);
+
+        var safeProductImage =
+            System.Net.WebUtility.HtmlEncode(
+                product.ImageUrl ?? "");
+
+        var productPrice =
+            product.Price.ToString("C", new System.Globalization.CultureInfo("es-CO"));
+
+        var html = $"""
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>{safeTitle}</title>
+        </head>
+        <body style="margin:0;padding:0;background:#f5f5f5;font-family:Arial,Helvetica,sans-serif;">
+            <div style="max-width:600px;margin:30px auto;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 18px rgba(0,0,0,0.10);">
+
+                <div style="padding:24px;text-align:center;background:#f4e7e9;">
+                    <h1 style="margin:0;color:#9f6570;font-size:26px;">
+                        🔥 Producto promocionado
+                    </h1>
+                </div>
+
+                {(string.IsNullOrWhiteSpace(product.ImageUrl)
+                    ? ""
+                    : $"""
+                    <div style="text-align:center;padding:24px 24px 0;">
+                        <img
+                            src="{safeProductImage}"
+                            alt="{safeProductName}"
+                            style="max-width:280px;max-height:280px;border-radius:10px;object-fit:contain;"
+                        />
+                    </div>
+                    """)}
+
+                <div style="padding:24px;">
+                    <h2 style="margin-top:0;color:#333;">
+                        {safeProductName}
+                    </h2>
+
+                    <h3 style="color:#9f6570;">
+                        {safeTitle}
+                    </h3>
+
+                    {(string.IsNullOrWhiteSpace(promotion.Description)
+                        ? ""
+                        : $"""
+                        <p style="color:#555;line-height:1.6;">
+                            {safeDescription}
+                        </p>
+                        """)}
+
+                    <p style="font-size:22px;font-weight:bold;color:#222;">
+                        {productPrice}
+                    </p>
+
+                    <div style="text-align:center;margin-top:28px;">
+                        <a
+                            href="{productUrl}"
+                            style="display:inline-block;padding:14px 28px;background:#9f6570;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;"
+                        >
+                            Ver producto
+                        </a>
+                    </div>
+                </div>
+
+                <div style="padding:18px;text-align:center;background:#fafafa;color:#888;font-size:12px;">
+                    Marketplace
+                </div>
+
+            </div>
+        </body>
+        </html>
+        """;
+
+        foreach (var customer in customers)
+        {
+            try
+            {
+                await _emailService.SendAsync(
+                    customer.Email,
+                    $"🔥 {promotion.Title} - {product.Name}",
+                    html);
+
+                Console.WriteLine(
+                    $"Correo de promoción {promotion.Id} enviado a " +
+                    $"{customer.Email}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(
+                    $"Error enviando correo de promoción " +
+                    $"{promotion.Id} a {customer.Email}: {ex.Message}");
+            }
+        }
     }
 }
