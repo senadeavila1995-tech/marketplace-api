@@ -137,7 +137,6 @@ public class OrdersController : ControllerBase
                     Status = "PENDING",
                     SellerId = product.Store.UserId,
                     StoreId = product.StoreId,
-                    PaidAt = DateTime.UtcNow,
                     AdminConfirmed = false,
                     EscrowStatus = "HELD"
                 });
@@ -150,18 +149,6 @@ public class OrdersController : ControllerBase
             _context.OrderItems.AddRange(orderItems);
             _context.Payments.AddRange(payments);
 
-            var cartItems = await _context.CartItems
-                .Where(c =>
-                    c.UserId == userId &&
-                    productIds.Contains(c.ProductId)
-                )
-                .ToListAsync();
-
-            if (cartItems.Count > 0)
-            {
-                _context.CartItems.RemoveRange(cartItems);
-            }
-
             await _context.SaveChangesAsync();
 
             await transaction.CommitAsync();
@@ -171,8 +158,7 @@ public class OrdersController : ControllerBase
                 message = "Pedido creado correctamente",
                 order.Id,
                 total,
-                stockUpdated = true,
-                cartCleared = cartItems.Count > 0
+                stockUpdated = true
             });
         }
         catch
@@ -187,6 +173,130 @@ public class OrdersController : ControllerBase
     }
 
     // =========================
+    // =========================
+    // CANCEL ORDER
+    // =========================
+    [Authorize(Roles = "CUSTOMER")]
+    [HttpPost("{id}/cancel")]
+    public async Task<IActionResult> CancelOrder(int id)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        if (userIdClaim == null || !int.TryParse(userIdClaim, out var userId))
+            return Unauthorized("Token inválido");
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
+        try
+        {
+            // Bloquea la fila del pedido para evitar
+            // cancelaciones y despachos simultáneos.
+            var lockedOrders = await _context.Orders
+                .FromSqlInterpolated(
+                    $"SELECT * FROM orders WHERE id = {id} FOR UPDATE"
+                )
+                .ToListAsync();
+
+            var order = lockedOrders.FirstOrDefault();
+
+            if (order == null || order.UserId != userId)
+                return NotFound("Pedido no encontrado");
+
+            if (order.Status == "CANCELLED")
+                return BadRequest("El pedido ya fue cancelado");
+
+            if (order.Status != "PENDING" && order.Status != "PAID")
+                return BadRequest(
+                    "El pedido no puede cancelarse en su estado actual"
+                );
+
+            var items = await _context.OrderItems
+                .Include(item => item.Product)
+                .Where(item => item.OrderId == id)
+                .ToListAsync();
+
+            if (items.Count == 0)
+                return BadRequest("El pedido no contiene productos");
+
+            if (items.Any(item => item.Status == "SHIPPED"))
+                return BadRequest(
+                    "No se puede cancelar un pedido que ya tiene productos enviados"
+                );
+
+            if (items.Any(item => item.Status != "PENDING"))
+                return BadRequest(
+                    "El pedido contiene productos con estados que impiden su cancelación"
+                );
+
+            // No permitir cancelar si ya se liberaron fondos.
+            var hasReleasedPayment = await _context.Payments
+                .AnyAsync(payment =>
+                    payment.OrderId == id &&
+                    payment.EscrowStatus == "RELEASED"
+                );
+
+            if (hasReleasedPayment)
+            {
+                return BadRequest(
+                    "No se puede cancelar un pedido cuyos fondos ya fueron liberados"
+                );
+            }
+
+            // Restituir exactamente las unidades descontadas
+            // durante el checkout.
+            foreach (var item in items)
+            {
+                if (item.Product == null)
+                    throw new InvalidOperationException(
+                        $"No se encontró el producto {item.ProductId}"
+                    );
+
+                item.Product.Stock += item.Quantity;
+                item.Status = "CANCELLED";
+            }
+
+            var payments = await _context.Payments
+                .Where(payment => payment.OrderId == id)
+                .ToListAsync();
+
+            // Los pagos pendientes se invalidan.
+            // Los completados no se alteran: no estamos
+            // realizando un reembolso real.
+            foreach (var payment in payments)
+            {
+                if (payment.Status == "PENDING")
+                {
+                    payment.Status = "FAILED";
+                }
+            }
+
+            order.Status = "CANCELLED";
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "Pedido cancelado y existencias restituidas",
+                order.Id,
+                order.Status,
+                stockRestored = true,
+                refundRequiresManualReview = payments.Any(
+                    payment => payment.Status == "COMPLETED"
+                )
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+
+            return StatusCode(
+                500,
+                "Ocurrió un error al cancelar el pedido"
+            );
+        }
+    }
     // CUSTOMER ORDERS
     // =========================
     [Authorize(Roles = "CUSTOMER")]
@@ -234,7 +344,7 @@ public class OrdersController : ControllerBase
                     .Select(p => p.Method)
                     .FirstOrDefault(),
 
-                Items = o.Items.Select(oi => new
+                Items = (o.Items ?? new List<OrderItem>()).Select(oi => new
                 {
                     ProductId = oi.ProductId,
                     ProductName = oi.Product.Name,
@@ -383,86 +493,132 @@ public class OrdersController : ControllerBase
         if (userIdClaim == null || !int.TryParse(userIdClaim, out var userId))
             return Unauthorized("Token inválido");
 
-        var order = await _context.Orders
-            .Include(o => o.Items)
-                .ThenInclude(oi => oi.Product)
-                    .ThenInclude(p => p.Store)
-            .FirstOrDefaultAsync(o => o.Id == id);
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        if (order == null)
-            return NotFound("Pedido no encontrado");
+        try
+        {
+            // Utiliza el mismo bloqueo que CancelOrder.
+            var lockedOrders = await _context.Orders
+                .FromSqlInterpolated(
+                    $"SELECT * FROM orders WHERE id = {id} FOR UPDATE"
+                )
+                .ToListAsync();
 
-        if (order.Status != "PENDING" && order.Status != "PAID")
-            return BadRequest("El pedido no está disponible para despacho");
+            var order = lockedOrders.FirstOrDefault();
 
-        if (order.Items == null || order.Items.Count == 0)
-            return BadRequest("El pedido no tiene productos");
+            if (order == null)
+                return NotFound("Pedido no encontrado");
 
-        var sellerItems = order.Items
-            .Where(item => item.Product.Store.UserId == userId)
-            .ToList();
+            var items = await _context.OrderItems
+                .Include(item => item.Product)
+                    .ThenInclude(product => product.Store)
+                .Where(item => item.OrderId == id)
+                .ToListAsync();
 
-        if (sellerItems.Count == 0)
-            return Forbid();
+            order.Items = items;
 
-        var sellerPayment = await _context.Payments
-            .Where(p =>
-                p.OrderId == order.Id &&
-                p.SellerId == userId
-            )
-            .OrderBy(p => p.Id)
-            .FirstOrDefaultAsync();
+            if (order.Status != "PENDING" && order.Status != "PAID")
+                return BadRequest("El pedido no está disponible para despacho");
 
-        if (sellerPayment == null)
-            return BadRequest(
-                "No se encontró información de pago para este pedido"
+            if (order.Items.Count == 0)
+                return BadRequest("El pedido no tiene productos");
+
+            var sellerItems = order.Items
+                .Where(item =>
+                    item.Product != null &&
+                    item.Product.Store != null &&
+                    item.Product.Store.UserId == userId
+                )
+                .ToList();
+
+            if (sellerItems.Count == 0)
+                return Forbid();
+
+            var sellerPayments = await _context.Payments
+                .Where(payment =>
+                    payment.OrderId == order.Id &&
+                    payment.SellerId == userId
+                )
+                .OrderBy(payment => payment.Id)
+                .ToListAsync();
+
+            if (sellerPayments.Count == 0)
+                return BadRequest(
+                    "No se encontró información de pago para este vendedor"
+                );
+
+            if (sellerPayments.Count != sellerItems.Count)
+                return BadRequest(
+                    "Los registros de pago del vendedor están incompletos"
+                );
+
+            var isCashOnDelivery = sellerPayments.All(
+                payment => payment.Method == "CASH_ON_DELIVERY"
             );
 
-        if (
-            order.Status == "PENDING" &&
-            sellerPayment.Method != "CASH_ON_DELIVERY"
-        )
+            var isPrepaid = sellerPayments.All(
+                payment =>
+                    payment.Method == "NEQUI" ||
+                    payment.Method == "PAYPAL"
+            );
+
+            if (!isCashOnDelivery && !isPrepaid)
+                return BadRequest(
+                    "Los métodos de pago asociados al vendedor no son coherentes"
+                );
+
+            if (isPrepaid && sellerPayments.Any(
+                payment =>
+                    !payment.AdminConfirmed ||
+                    payment.Status != "COMPLETED"
+            ))
+            {
+                return BadRequest(
+                    "Los pagos de Nequi o PayPal deben estar confirmados antes del despacho"
+                );
+            }
+
+            var pendingSellerItems = sellerItems
+                .Where(item => item.Status != "SHIPPED")
+                .ToList();
+
+            if (pendingSellerItems.Count == 0)
+                return BadRequest(
+                    "Los productos de este vendedor ya fueron marcados como enviados"
+                );
+
+            foreach (var item in pendingSellerItems)
+                item.Status = "SHIPPED";
+
+            var allItemsShipped = order.Items
+                .All(item => item.Status == "SHIPPED");
+
+            if (allItemsShipped)
+                order.Status = "SHIPPED";
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = allItemsShipped
+                    ? "Todos los productos del pedido han sido enviados"
+                    : "Los productos de este vendedor han sido marcados como enviados",
+                order.Id,
+                order.Status,
+                sellerItemsShipped = pendingSellerItems.Count,
+                allItemsShipped
+            });
+        }
+        catch
         {
-            return BadRequest(
-                "El pedido debe tener el pago confirmado antes de ser enviado"
+            await transaction.RollbackAsync();
+
+            return StatusCode(
+                500,
+                "Ocurrió un error al procesar el despacho"
             );
         }
-
-        var pendingSellerItems = sellerItems
-            .Where(item => item.Status != "SHIPPED")
-            .ToList();
-
-        if (pendingSellerItems.Count == 0)
-        {
-            return BadRequest(
-                "Los productos de este vendedor ya fueron marcados como enviados"
-            );
-        }
-
-        foreach (var item in pendingSellerItems)
-        {
-            item.Status = "SHIPPED";
-        }
-
-        var allItemsShipped = order.Items
-            .All(item => item.Status == "SHIPPED");
-
-        if (allItemsShipped)
-        {
-            order.Status = "SHIPPED";
-        }
-
-        await _context.SaveChangesAsync();
-
-        return Ok(new
-        {
-            message = allItemsShipped
-                ? "Todos los productos del pedido han sido enviados"
-                : "Los productos de este vendedor han sido marcados como enviados",
-            order.Id,
-            order.Status,
-            sellerItemsShipped = pendingSellerItems.Count,
-            allItemsShipped
-        });
     }
 }

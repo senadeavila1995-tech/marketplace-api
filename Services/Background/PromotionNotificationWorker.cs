@@ -2,6 +2,7 @@ using Marketplace.API.Data;
 using Marketplace.API.Models;
 using Marketplace.API.Services;
 using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
 
 namespace Marketplace.API.Services.Background;
 
@@ -21,27 +22,42 @@ public class PromotionNotificationWorker : BackgroundService
     protected override async Task ExecuteAsync(
         CancellationToken stoppingToken)
     {
-        await Task.Delay(
-            TimeSpan.FromSeconds(20),
-            stoppingToken);
+        _logger.LogInformation(
+            "Worker de notificaciones de promociones iniciado.");
 
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            try
-            {
-                await ProcessPromotionsAsync(stoppingToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(
-                    ex,
-                    "Error procesando notificaciones de promociones.");
-            }
+            await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken);
 
-            await Task.Delay(
-                TimeSpan.FromMinutes(1),
-                stoppingToken);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await ProcessPromotionsAsync(stoppingToken);
+                }
+                catch (OperationCanceledException)
+                    when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(
+                        ex,
+                        "Error procesando notificaciones de promociones.");
+                }
+
+                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
+            }
         }
+        catch (OperationCanceledException)
+            when (stoppingToken.IsCancellationRequested)
+        {
+            // Detención normal del servicio.
+        }
+
+        _logger.LogInformation(
+            "Worker de notificaciones de promociones detenido.");
     }
 
     private async Task ProcessPromotionsAsync(
@@ -57,19 +73,19 @@ public class PromotionNotificationWorker : BackgroundService
 
         var now = DateTime.UtcNow;
 
-        // Toda suscripción Push activa puede recibir
-        // notificaciones aunque el cliente no tenga
-        // el Marketplace abierto en este momento.
         var activeUserIds = await context.PushSubscriptions
-            .Where(s => s.IsActive)
+            .AsNoTracking()
+            .Where(s =>
+                s.IsActive &&
+                context.Users.Any(u =>
+                    u.Id == s.UserId &&
+                    u.Role == "CUSTOMER"))
             .Select(s => s.UserId)
             .Distinct()
             .ToListAsync(cancellationToken);
 
         if (activeUserIds.Count == 0)
-        {
             return;
-        }
 
         var promotions = await context.Promotions
             .AsNoTracking()
@@ -80,36 +96,80 @@ public class PromotionNotificationWorker : BackgroundService
                 p.EndsAt >= now &&
                 p.Product.Status &&
                 p.Product.Stock > 0)
+            .OrderBy(p => p.Id)
             .ToListAsync(cancellationToken);
 
         if (promotions.Count == 0)
-        {
             return;
-        }
+
+        var promotionIds = promotions
+            .Select(p => p.Id)
+            .ToList();
+
+        var alreadyNotified = await context.PromotionNotifications
+            .AsNoTracking()
+            .Where(n =>
+                promotionIds.Contains(n.PromotionId) &&
+                activeUserIds.Contains(n.UserId))
+            .Select(n => new
+            {
+                n.PromotionId,
+                n.UserId
+            })
+            .ToListAsync(cancellationToken);
+
+        var notifiedKeys = alreadyNotified
+            .Select(n => (n.PromotionId, n.UserId))
+            .ToHashSet();
 
         foreach (var promotion in promotions)
         {
             foreach (var userId in activeUserIds)
             {
-                var notification =
-                    await context.PromotionNotifications
-                        .FirstOrDefaultAsync(
-                            n =>
-                                n.PromotionId == promotion.Id &&
-                                n.UserId == userId,
-                            cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
 
-                // Primera notificación:
-                // enviar inmediatamente.
-                //
-                // Siguientes:
-                // solamente cuando hayan pasado 30 minutos.
-                var shouldSend =
-                    notification == null ||
-                    notification.SentAt <= now.AddMinutes(-30);
+                var key = (promotion.Id, userId);
 
-                if (!shouldSend)
+                if (notifiedKeys.Contains(key))
+                    continue;
+
+                var notification = new PromotionNotification
                 {
+                    PromotionId = promotion.Id,
+                    UserId = userId,
+                    SentAt = DateTime.UtcNow
+                };
+
+                context.PromotionNotifications.Add(notification);
+
+                try
+                {
+                    // Reclamar el envío mediante el índice único.
+                    await context.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateException ex)
+                {
+                    var entry = context.Entry(notification);
+                    entry.State = EntityState.Detached;
+
+                    if (IsDuplicateKey(ex))
+                    {
+                        notifiedKeys.Add(key);
+
+                        _logger.LogDebug(
+                            "La promoción {PromotionId} ya fue reclamada para el usuario {UserId}.",
+                            promotion.Id,
+                            userId);
+
+                        continue;
+                    }
+
+                    _logger.LogError(
+                        ex,
+                        "Error registrando la notificación {PromotionId} para el usuario {UserId}.",
+                        promotion.Id,
+                        userId);
+
                     continue;
                 }
 
@@ -119,43 +179,85 @@ public class PromotionNotificationWorker : BackgroundService
                         userId,
                         "🔥 Producto promocionado",
                         $"{promotion.Product.Name} está disponible como producto promocionado.",
-                        promotion.ProductId);
+                        promotion.ProductId,
+                        cancellationToken);
 
                     if (!sent)
                     {
+                        await RemoveClaimAsync(
+                            context,
+                            notification,
+                            promotion.Id,
+                            userId);
+
                         continue;
                     }
 
-                    if (notification == null)
-                    {
-                        notification = new PromotionNotification
-                        {
-                            PromotionId = promotion.Id,
-                            UserId = userId,
-                            SentAt = now
-                        };
+                    notifiedKeys.Add(key);
 
-                        context.PromotionNotifications.Add(
-                            notification);
-                    }
-                    else
-                    {
-                        notification.SentAt = now;
-                    }
-
-                    await context.SaveChangesAsync(
-                        cancellationToken);
+                    _logger.LogInformation(
+                        "Notificación de promoción {PromotionId} enviada al usuario {UserId}.",
+                        promotion.Id,
+                        userId);
+                }
+                catch (OperationCanceledException)
+                    when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(
                         ex,
-                        "Error enviando promoción {PromotionId} " +
-                        "al usuario {UserId}.",
+                        "Error enviando promoción {PromotionId} al usuario {UserId}.",
+                        promotion.Id,
+                        userId);
+
+                    await RemoveClaimAsync(
+                        context,
+                        notification,
                         promotion.Id,
                         userId);
                 }
             }
         }
+    }
+
+    private async Task RemoveClaimAsync(
+        AppDbContext context,
+        PromotionNotification notification,
+        int promotionId,
+        int userId)
+    {
+        try
+        {
+            context.PromotionNotifications.Remove(notification);
+
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                ex,
+                "No se pudo liberar el registro de notificación {PromotionId} para el usuario {UserId}.",
+                promotionId,
+                userId);
+        }
+    }
+
+    private static bool IsDuplicateKey(DbUpdateException exception)
+    {
+        for (Exception? current = exception;
+             current != null;
+             current = current.InnerException)
+        {
+            if (current is MySqlException mysqlException &&
+                mysqlException.Number == 1062)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

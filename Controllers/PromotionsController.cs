@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using Marketplace.API.Data;
 using Marketplace.API.DTOs.Promotions;
 using Marketplace.API.Models;
@@ -15,17 +14,17 @@ namespace Marketplace.API.Controllers;
 public class PromotionsController : ControllerBase
 {
     private readonly AppDbContext _context;
-    private readonly WebPushService _pushService;
     private readonly IEmailService _emailService;
+    private readonly IConfiguration _configuration;
 
     public PromotionsController(
         AppDbContext context,
-        WebPushService pushService,
-        IEmailService emailService)
+        IEmailService emailService,
+        IConfiguration configuration)
     {
         _context = context;
-        _pushService = pushService;
         _emailService = emailService;
+        _configuration = configuration;
     }
 
     // ========================
@@ -97,87 +96,9 @@ public class PromotionsController : ControllerBase
 
         return Ok(promotions);
     }
-
     // ========================
-    // PENDING NOTIFICATIONS - CUSTOMER
+    // CREATE
     // ========================
-    [Authorize(Roles = "CUSTOMER")]
-    [HttpGet("pending-notifications")]
-    public async Task<IActionResult> PendingNotifications()
-    {
-        var userIdClaim = User.FindFirstValue(
-            ClaimTypes.NameIdentifier);
-
-        if (userIdClaim == null ||
-            !int.TryParse(userIdClaim, out var userId))
-        {
-            return Unauthorized();
-        }
-
-        var now = DateTime.UtcNow;
-
-        var alreadyNotifiedPromotionIds =
-            await _context.PromotionNotifications
-                .Where(n => n.UserId == userId)
-                .Select(n => n.PromotionId)
-                .ToListAsync();
-
-        var pendingPromotions = await _context.Promotions
-            .Include(p => p.Product)
-            .Where(p =>
-                p.IsActive &&
-                p.StartsAt <= now &&
-                p.EndsAt >= now &&
-                p.Product.Status &&
-                p.Product.Stock > 0 &&
-                !alreadyNotifiedPromotionIds.Contains(p.Id))
-            .OrderByDescending(p => p.IsFeatured)
-            .ThenByDescending(p => p.CreatedAt)
-            .ToListAsync();
-
-        var sentCount = 0;
-
-        foreach (var promotion in pendingPromotions)
-        {
-            try
-            {
-                var sent = await _pushService.SendToUserAsync(
-                    userId,
-                    "🔥 Producto promocionado",
-                    $"{promotion.Product.Name} está disponible como producto promocionado.",
-                    promotion.ProductId);
-
-                if (!sent)
-                {
-                    continue;
-                }
-
-                _context.PromotionNotifications.Add(
-                    new PromotionNotification
-                    {
-                        PromotionId = promotion.Id,
-                        UserId = userId,
-                        SentAt = DateTime.UtcNow
-                    });
-
-                await _context.SaveChangesAsync();
-
-                sentCount++;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine(
-                    $"Error enviando promoción pendiente " +
-                    $"{promotion.Id} al usuario {userId}: {ex.Message}");
-            }
-        }
-
-        return Ok(new
-        {
-            pendingFound = pendingPromotions.Count,
-            notificationsSent = sentCount
-        });
-    }
 
     // ========================
     // CREATE
@@ -220,7 +141,7 @@ public class PromotionsController : ControllerBase
             promotion.StartsAt <= DateTime.UtcNow &&
             promotion.EndsAt >= DateTime.UtcNow)
         {
-            await NotifyPromotionToSubscribedUsersAsync(
+            await SendPromotionEmailsAsync(
                 promotion,
                 product);
         }
@@ -274,7 +195,7 @@ public class PromotionsController : ControllerBase
             promotion.StartsAt <= DateTime.UtcNow &&
             promotion.EndsAt >= DateTime.UtcNow)
         {
-            await NotifyPromotionToSubscribedUsersAsync(
+            await SendPromotionEmailsAsync(
                 promotion,
                 product);
         }
@@ -282,59 +203,31 @@ public class PromotionsController : ControllerBase
         return Ok(promotion);
     }
 
-    private async Task NotifyPromotionToSubscribedUsersAsync(
+    // DELETE
+    [Authorize(Roles = "ADMIN")]
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(int id)
+    {
+        var promotion = await _context.Promotions
+            .FirstOrDefaultAsync(p => p.Id == id);
+
+        if (promotion == null)
+            return NotFound("Promoción no encontrada.");
+
+        _context.Promotions.Remove(promotion);
+        await _context.SaveChangesAsync();
+
+        return NoContent();
+    }
+
+    private async Task SendPromotionEmailsAsync(
         Promotion promotion,
         Product product)
     {
         // ============================================================
-        // 1. NOTIFICACIONES PUSH
+        // CORREOS PROMOCIONALES
         // ============================================================
 
-        var userIds = await _context.PushSubscriptions
-            .Where(s => s.IsActive)
-            .Select(s => s.UserId)
-            .Distinct()
-            .ToListAsync();
-
-        var alreadyNotifiedUserIds = await _context.PromotionNotifications
-            .Where(n => n.PromotionId == promotion.Id)
-            .Select(n => n.UserId)
-            .ToListAsync();
-
-        var pendingUserIds = userIds
-            .Except(alreadyNotifiedUserIds)
-            .ToList();
-
-        foreach (var userId in pendingUserIds)
-        {
-            try
-            {
-                var sent = await _pushService.SendToUserAsync(
-                    userId,
-                    "🔥 Producto promocionado",
-                    $"{product.Name} está disponible como producto promocionado.",
-                    promotion.ProductId);
-
-                if (sent)
-                {
-                    _context.PromotionNotifications.Add(
-                        new PromotionNotification
-                        {
-                            PromotionId = promotion.Id,
-                            UserId = userId,
-                            SentAt = DateTime.UtcNow
-                        });
-
-                    await _context.SaveChangesAsync();
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine(
-                    $"Error enviando push de promoción " +
-                    $"{promotion.Id} al usuario {userId}: {ex.Message}");
-            }
-        }
 
         // ============================================================
         // 2. CORREOS PROMOCIONALES
@@ -364,8 +257,19 @@ public class PromotionsController : ControllerBase
 
         // URL local para las pruebas actuales.
         // En producción deberá apuntar al dominio real del frontend.
+        var frontendBaseUrl = _configuration["Frontend:BaseUrl"];
+
+        if (!Uri.TryCreate(frontendBaseUrl, UriKind.Absolute, out var frontendUri) ||
+            (frontendUri.Scheme != Uri.UriSchemeHttp &&
+             frontendUri.Scheme != Uri.UriSchemeHttps))
+        {
+            Console.WriteLine(
+                "Correo promocional omitido: Frontend:BaseUrl no está configurada correctamente.");
+            return;
+        }
+
         var productUrl =
-            $"http://127.0.0.1:5173/shop?productId={product.Id}";
+            $"{frontendBaseUrl.TrimEnd('/')}/shop?productId={product.Id}";
 
         var safeTitle =
             System.Net.WebUtility.HtmlEncode(promotion.Title);

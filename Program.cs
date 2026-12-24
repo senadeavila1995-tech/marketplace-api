@@ -1,4 +1,4 @@
-using Marketplace.API.Services.Email;
+﻿using Marketplace.API.Services.Email;
 using Marketplace.API.Services;
 using Marketplace.API.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -49,7 +49,7 @@ builder.Services.AddCors(options =>
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseMySql(
         builder.Configuration.GetConnectionString("DefaultConnection"),
-        ServerVersion.AutoDetect(builder.Configuration.GetConnectionString("DefaultConnection"))
+        new MySqlServerVersion(new Version(8, 4, 9))
     )
 );
 
@@ -123,7 +123,7 @@ builder.Services.AddHostedService<Marketplace.API.Services.Background.PromotionN
 var app = builder.Build();
 
 // =====================
-// PIPELINE (CRÍTICO)
+// PIPELINE (CRÃTICO)
 // =====================
 if (app.Environment.IsDevelopment())
 {
@@ -133,7 +133,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseRouting();
 
-// 🔥 IMPORTANTE: CORS AQUÍ
+// ðŸ”¥ IMPORTANTE: CORS AQUÃ
 app.UseCors("AllowFrontend");
 
 app.UseAuthentication();

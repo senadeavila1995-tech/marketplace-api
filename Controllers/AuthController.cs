@@ -32,13 +32,7 @@ public class AuthController : ControllerBase
 
         if (exists)
             return BadRequest("Email ya registrado");
-
-        if (!dto.PromotionsAuthorized)
-            return BadRequest(
-                "Debes aceptar el acuerdo de comunicaciones y promociones para crear la cuenta."
-            );
-
-        var role = dto.Role?.ToUpper();
+var role = dto.Role?.ToUpper();
 
         var allowedRoles = new[] { "CUSTOMER", "SELLER" };
 

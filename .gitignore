@@ -15,3 +15,6 @@ appsettings.*.json
 # Google Gmail OAuth
 Credentials/credentials.json
 Credentials/token/
+# Build artifacts
+artifacts/
+*.backup_*

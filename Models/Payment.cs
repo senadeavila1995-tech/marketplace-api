@@ -25,5 +25,5 @@ public class Payment
     public string EscrowStatus { get; set; } = "HELD"; 
     // HELD | READY | RELEASED
 
-    public Order Order { get; set; }
+    public Order Order { get; set; } = null!;
 }

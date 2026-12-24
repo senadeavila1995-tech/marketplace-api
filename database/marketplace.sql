@@ -13,29 +13,13 @@
 CREATE DATABASE /*!32312 IF NOT EXISTS*/ `marketplace_db` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;
 
 USE `marketplace_db`;
-DROP TABLE IF EXISTS `cart_items`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `cart_items` (
-  `id` int NOT NULL AUTO_INCREMENT,
-  `user_id` int NOT NULL,
-  `product_id` int NOT NULL,
-  `quantity` int NOT NULL DEFAULT '1',
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  KEY `user_id` (`user_id`),
-  KEY `product_id` (`product_id`),
-  CONSTRAINT `cart_items_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `cart_items_ibfk_2` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB AUTO_INCREMENT=25 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `categories`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `categories` (
   `id` int NOT NULL AUTO_INCREMENT,
   `name` varchar(100) NOT NULL,
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -63,8 +47,8 @@ CREATE TABLE `orders` (
   `id` int NOT NULL AUTO_INCREMENT,
   `user_id` int NOT NULL,
   `total` decimal(10,2) NOT NULL,
-  `status` enum('PENDING','PAID','SHIPPED','DELIVERED','CANCELLED') DEFAULT 'PENDING',
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `status` enum('PENDING','PAID','SHIPPED','DELIVERED','CANCELLED') NOT NULL DEFAULT 'PENDING',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `user_id` (`user_id`),
   CONSTRAINT `orders_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
@@ -76,14 +60,14 @@ DROP TABLE IF EXISTS `payments`;
 CREATE TABLE `payments` (
   `id` int NOT NULL AUTO_INCREMENT,
   `order_id` int NOT NULL,
-  `method` varchar(50) DEFAULT 'SIMULATED',
-  `status` enum('PENDING','COMPLETED','FAILED') DEFAULT 'PENDING',
+  `method` varchar(50) NOT NULL DEFAULT 'SIMULATED',
+  `status` enum('PENDING','COMPLETED','FAILED') NOT NULL DEFAULT 'PENDING',
   `paid_at` timestamp NULL DEFAULT NULL,
   `seller_id` int DEFAULT NULL,
   `store_id` int DEFAULT NULL,
   `release_date` datetime DEFAULT NULL,
-  `admin_confirmed` tinyint(1) DEFAULT '0',
-  `escrow_status` enum('HELD','READY','RELEASED') DEFAULT 'HELD',
+  `admin_confirmed` tinyint(1) NOT NULL DEFAULT '0',
+  `escrow_status` enum('HELD','READY','RELEASED') NOT NULL DEFAULT 'HELD',
   PRIMARY KEY (`id`),
   KEY `order_id` (`order_id`),
   CONSTRAINT `payments_ibfk_1` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
@@ -97,12 +81,12 @@ CREATE TABLE `products` (
   `store_id` int NOT NULL,
   `category_id` int NOT NULL,
   `name` varchar(150) NOT NULL,
-  `description` text,
+  `description` text NOT NULL,
   `price` decimal(10,2) NOT NULL,
-  `stock` int DEFAULT '0',
+  `stock` int NOT NULL DEFAULT '0',
   `image_url` varchar(255) DEFAULT NULL,
-  `status` tinyint(1) DEFAULT '1',
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `status` tinyint(1) NOT NULL DEFAULT '1',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `store_id` (`store_id`),
   KEY `category_id` (`category_id`),
@@ -120,7 +104,8 @@ CREATE TABLE `promotion_notifications` (
   `sent_at` datetime NOT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_promotion_user` (`promotion_id`,`user_id`),
-  CONSTRAINT `fk_promotion_notifications_promotion` FOREIGN KEY (`promotion_id`) REFERENCES `promotions` (`id`) ON DELETE CASCADE
+  CONSTRAINT `fk_promotion_notifications_promotion` FOREIGN KEY (`promotion_id`) REFERENCES `promotions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_promotion_notifications_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=20 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `promotions`;
@@ -131,8 +116,6 @@ CREATE TABLE `promotions` (
   `product_id` int NOT NULL,
   `title` varchar(150) NOT NULL,
   `description` text,
-  `discount_percentage` decimal(5,2) NOT NULL DEFAULT '0.00',
-  `promotional_price` decimal(12,2) DEFAULT NULL,
   `starts_at` datetime NOT NULL,
   `ends_at` datetime NOT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT '1',
@@ -148,14 +131,16 @@ DROP TABLE IF EXISTS `push_subscriptions`;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `push_subscriptions` (
   `id` int NOT NULL AUTO_INCREMENT,
-  `user_id` int DEFAULT NULL,
+  `user_id` int NOT NULL,
   `endpoint` text NOT NULL,
+  `endpoint_hash` char(64) NOT NULL,
   `p256dh` text NOT NULL,
   `auth` text NOT NULL,
   `created_at` datetime NOT NULL,
   `last_seen_at` datetime DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT '1',
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_push_subscriptions_endpoint_hash` (`endpoint_hash`),
   KEY `fk_push_subscriptions_user` (`user_id`),
   CONSTRAINT `fk_push_subscriptions_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -167,11 +152,11 @@ CREATE TABLE `seller_payment_accounts` (
   `id` int NOT NULL AUTO_INCREMENT,
   `user_id` int NOT NULL,
   `store_id` int NOT NULL,
-  `provider` enum('PAYPAL') DEFAULT 'PAYPAL',
+  `provider` enum('PAYPAL') NOT NULL DEFAULT 'PAYPAL',
   `paypal_email` varchar(255) NOT NULL,
-  `is_verified` tinyint(1) DEFAULT '0',
-  `is_active` tinyint(1) DEFAULT '0',
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `is_verified` tinyint(1) NOT NULL DEFAULT '0',
+  `is_active` tinyint(1) NOT NULL DEFAULT '0',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `user_id` (`user_id`),
   KEY `store_id` (`store_id`),
@@ -187,7 +172,7 @@ CREATE TABLE `stores` (
   `user_id` int NOT NULL,
   `name` varchar(150) NOT NULL,
   `description` text,
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `user_id` (`user_id`),
   CONSTRAINT `stores_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
@@ -201,10 +186,17 @@ CREATE TABLE `users` (
   `name` varchar(100) NOT NULL,
   `email` varchar(150) NOT NULL,
   `password_hash` varchar(255) NOT NULL,
-  `role` enum('ADMIN','SELLER','CUSTOMER') DEFAULT 'CUSTOMER',
-  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `role` enum('ADMIN','SELLER','CUSTOMER') NOT NULL DEFAULT 'CUSTOMER',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `google_id` varchar(255) DEFAULT NULL,
+  `auth_provider` varchar(20) NOT NULL DEFAULT 'LOCAL',
+  `promotions_authorized` tinyint(1) NOT NULL DEFAULT 0,
+  `promotions_authorized_at` datetime DEFAULT NULL,
+  `terms_accepted` tinyint(1) NOT NULL DEFAULT 0,
+  `terms_accepted_at` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `email` (`email`)
+  UNIQUE KEY `email` (`email`),
+  UNIQUE KEY `google_id` (`google_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=31 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
